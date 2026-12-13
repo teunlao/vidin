@@ -20,7 +20,7 @@ OPTIONS
       --max-frames <n>   hard cap on kept frames
       --fps <n>          analysis sampling rate
       --width <px>       output frame width
-      --quality <0-100>  WebP quality
+      --quality <0-100>  WebP quality (ignored when ffmpeg has no libwebp and frames are PNG)
       --sensitivity <n>  percent of the screen that counts as a change (lower = more frames)
       --no-annotate      no boxes, no cursor, no timestamp bar
       --no-sheets        skip contact sheets
