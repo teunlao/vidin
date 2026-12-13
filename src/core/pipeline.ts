@@ -171,6 +171,8 @@ export interface ZoomResult {
   files: string[];
   meta: VideoMeta;
   approxTokens: number;
+  /** False when ffmpeg has no drawtext, so frames carry no timestamp text. */
+  labels: boolean;
 }
 
 /** Dense frames over a short window, for drilling into one moment. */
@@ -209,7 +211,8 @@ export async function zoom(options: ZoomOptions): Promise<ZoomResult> {
 
   const files = await matching(dir, 'z', `.${ext}`);
   const perFrame = visionTokens(size.width, size.height + labelHeight(size));
-  return { dir, files, meta, approxTokens: perFrame * files.length };
+  const labels = (await ffmpegFeatures()).drawtext;
+  return { dir, files, meta, approxTokens: perFrame * files.length, labels };
 }
 
 /* ------------------------------------------------------------- internals */

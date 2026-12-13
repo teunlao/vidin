@@ -53,7 +53,7 @@ export function createServer(): McpServer {
         'Frames are chosen adaptively: one is kept each time the screen changes and then settles, ' +
         'so a long recording of someone reading costs almost nothing while every real UI event is ' +
         'captured. Mouse movement alone never spends a frame. Each frame is annotated with a red ' +
-        'dashed box around what changed and a timestamp bar. ' +
+        'dashed box around what changed and a timestamp bar (the bar is blank when ffmpeg lacks drawtext). ' +
         'Returns the report text and one contact sheet image showing the whole video at a glance; ' +
         'open individual frame files (or call get_frames) only for the moments that matter.',
       inputSchema: {
@@ -244,8 +244,10 @@ export function createServer(): McpServer {
           type: 'text',
           text:
             `${result.files.length} frames from ${args.from} to ${args.to} at ${args.fps ?? 4}fps, ` +
-            `written to ${result.dir}. Showing ${shown.length}; each is labelled with its ` +
-            `timestamp in the original video.`,
+            `written to ${result.dir}. Showing ${shown.length}; ` +
+            (result.labels
+              ? `each is labelled with its timestamp in the original video.`
+              : `frames are unlabelled; frame n (from 1) is at ${args.from} + (n - 1) / ${args.fps ?? 4}s.`),
         },
       ];
       for (const file of shown) content.push(await imageContent(file));
