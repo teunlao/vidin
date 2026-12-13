@@ -35,7 +35,7 @@ export function buildReport(manifest: Manifest, options: { labels?: boolean } = 
   lines.push('');
   if (sheets.length) {
     lines.push(
-      `1. Open ${sheets.map((s) => `\`${s.file}\``).join(', ')} — the whole video as a labelled grid ` +
+      `1. Open ${sheets.map((s) => `\`${s.file}\``).join(', ')} — the whole video as ${labels ? 'a labelled grid' : 'an unlabelled grid, read left to right, top to bottom in time order'} ` +
         `(~${formatTokens(sheets.reduce((sum, s) => sum + s.approxTokens, 0))} tokens).`,
     );
     lines.push('2. Find the moment that matters in the timeline below.');
