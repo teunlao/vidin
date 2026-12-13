@@ -9,7 +9,7 @@
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { analyze } from '../src/core/pipeline.ts';
@@ -239,3 +239,86 @@ test('every profile keeps the ends of the timeline', async () => {
     expect(manifest.frames.at(-1)!.reason, `${name} last frame`).toBe('end');
   }
 }, 180_000);
+
+test('an ffmpeg without libwebp and drawtext still produces frames and sheets', async () => {
+  // Homebrew's ffmpeg 9.x is built without libwebp and without libfreetype, so
+  // the first rendered frame used to fail with "Unknown encoder 'libwebp'". The
+  // shim hides both from ffmpeg's own listings and refuses them like that build.
+  const realFfmpeg = Bun.which('ffmpeg');
+  if (!realFfmpeg) throw new Error('ffmpeg is not on PATH');
+  const shim = join(dir, 'ffmpeg-without-webp-and-drawtext');
+  await Bun.write(
+    shim,
+    [
+      '#!/bin/sh',
+      'for arg in "$@"; do',
+      '  case "$arg" in',
+      `    -encoders) "${realFfmpeg}" "$@" | grep -v ' libwebp' ; exit 0 ;;`,
+      `    -filters) "${realFfmpeg}" "$@" | grep -v ' drawtext ' ; exit 0 ;;`,
+      '    libwebp) echo "Unknown encoder \'libwebp\'" >&2 ; exit 8 ;;',
+      '    *drawtext=*) echo "No such filter: \'drawtext\'" >&2 ; exit 8 ;;',
+      '  esac',
+      'done',
+      `exec "${realFfmpeg}" "$@"`,
+      '',
+    ].join('\n'),
+  );
+  await Bun.spawn({ cmd: ['chmod', '+x', shim] }).exited;
+
+  const source = await clip('slim-ffmpeg', 6, [fill('white', 2), fill('0x3050C0', 4)]);
+  const vidin = async (args: string[], ffmpegBin: string) => {
+    const proc = Bun.spawn({
+      cmd: ['bun', 'run', join(import.meta.dir, '..', 'bin', 'vidin.ts'), ...args],
+      env: { ...process.env, VIDIN_FFMPEG: ffmpegBin },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    expect(code, stderr).toBe(0);
+    return stdout;
+  };
+  const dimensions = async (file: string) => {
+    const probe = Bun.spawn({
+      cmd: ['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file],
+      stdout: 'pipe',
+    });
+    return (await new Response(probe.stdout).text()).trim();
+  };
+
+  const out = join(dir, 'out-slim-ffmpeg');
+  const manifest = JSON.parse(await vidin([source, '-o', out, '--json'], shim)) as Manifest;
+  expect(manifest.frames.length).toBeGreaterThan(1);
+  expect(manifest.frames.every((f) => f.file.endsWith('.png'))).toBe(true);
+  expect(manifest.sheets.length).toBeGreaterThan(0);
+  expect(manifest.sheets.every((s) => s.file.endsWith('.png'))).toBe(true);
+  for (const file of [...manifest.frames, ...manifest.sheets].map((f) => f.file)) {
+    const head = new Uint8Array(await Bun.file(join(out, file)).slice(0, 4).arrayBuffer());
+    expect([...head], `${file} must be a real PNG, not a renamed WebP`).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  }
+
+  const report = await Bun.file(join(out, 'REPORT.md')).text();
+  expect(report, 'the report must not describe a label bar that has no text').not.toContain('**Bottom bar**');
+  expect(report).toContain('an unlabelled grid');
+
+  // The bar stays, so frames and sheets keep the size a full ffmpeg gives them.
+  const fullOut = join(dir, 'out-full-ffmpeg');
+  const full = JSON.parse(await vidin([source, '-o', fullOut, '--json'], realFfmpeg)) as Manifest;
+  expect(await dimensions(join(out, manifest.frames[0]!.file))).toBe(
+    await dimensions(join(fullOut, full.frames[0]!.file)),
+  );
+  expect(await dimensions(join(out, manifest.sheets[0]!.file))).toBe(
+    await dimensions(join(fullOut, full.sheets[0]!.file)),
+  );
+
+  const zoomOut = join(dir, 'out-slim-zoom');
+  const zoomDir = (await vidin(['zoom', source, '--from', '00:01', '--to', '00:03', '-o', zoomOut], shim))
+    .split('\n')[0]!
+    .trim();
+  const zoomed = await readdir(zoomDir);
+  expect(zoomed.length).toBeGreaterThan(0);
+  expect(zoomed.every((file) => file.endsWith('.png'))).toBe(true);
+}, 120_000);

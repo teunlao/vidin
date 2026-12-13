@@ -178,6 +178,39 @@ export async function assertToolchain(): Promise<void> {
   }
 }
 
+export interface FfmpegFeatures {
+  /** The libwebp encoder; without it frames and sheets are written as PNG. */
+  webp: boolean;
+  /** The drawtext filter; without it boxes and bars are drawn but no text. */
+  drawtext: boolean;
+}
+
+/**
+ * Optional pieces of the ffmpeg build, probed once per process.
+ *
+ * Both are external libraries ffmpeg links only when built with them, and
+ * Homebrew's ffmpeg 9.x is built with neither libwebp nor libfreetype — so the
+ * one-command install the README recommends would otherwise fail at the first
+ * rendered frame.
+ */
+let featuresProbe: Promise<FfmpegFeatures> | undefined;
+export function ffmpegFeatures(): Promise<FfmpegFeatures> {
+  featuresProbe ??= (async () => {
+    const [encoders, filters] = await Promise.all([
+      run([FFMPEG, '-hide_banner', '-encoders']),
+      run([FFMPEG, '-hide_banner', '-filters']),
+    ]);
+    // A listing that failed says nothing about the build; assume the full
+    // feature set so the real render reports the real error.
+    if (encoders.code !== 0 || filters.code !== 0) return { webp: true, drawtext: true };
+    return {
+      webp: /^\s*\S+\s+libwebp\s/m.test(encoders.stdout),
+      drawtext: /^\s*\S+\s+drawtext\s/m.test(filters.stdout),
+    };
+  })();
+  return featuresProbe;
+}
+
 function lastLines(text: string, count: number): string {
   const lines = text.trimEnd().split('\n');
   return lines.slice(-count).join(' | ');

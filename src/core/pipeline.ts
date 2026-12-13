@@ -1,6 +1,7 @@
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { FFPROBE, assertToolchain, runOrThrow } from './ffmpeg.ts';
+import { FFPROBE, assertToolchain, ffmpegFeatures, runOrThrow } from './ffmpeg.ts';
+import type { FfmpegFeatures } from './ffmpeg.ts';
 import { resolveSource, sessionNameFor } from './ingest.ts';
 import { probe } from './probe.ts';
 import { resolveProfile } from './profiles.ts';
@@ -8,6 +9,7 @@ import {
   buildSheets,
   ensureFont,
   fileStamp,
+  imageExtension,
   labelHeight,
   outputSize,
   renderBlankCell,
@@ -51,6 +53,10 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalyzeResult> {
 
   const log = options.onLog ?? (() => {});
   const profile = resolveProfile(options.profile, options.overrides);
+  const features = await ffmpegFeatures();
+  const ext = await imageExtension();
+  const missing = describeMissing(features);
+  if (missing) log(missing);
   const dir = options.outDir ?? join(process.cwd(), '.vidin', sessionNameFor(options.source));
 
   await mkdir(dir, { recursive: true });
@@ -83,7 +89,7 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalyzeResult> {
   const frames: FrameArtifact[] = new Array(selection.frames.length);
 
   await pool(selection.frames, RENDER_CONCURRENCY, async (frame, i) => {
-    const name = `${String(frame.index).padStart(3, '0')}_t${fileStamp(frame.timeMs)}.webp`;
+    const name = `${String(frame.index).padStart(3, '0')}_t${fileStamp(frame.timeMs)}.${ext}`;
     const file = join(dir, 'frames', name);
     await renderFrame({
       meta,
@@ -108,7 +114,7 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalyzeResult> {
   });
 
   const sheets = profile.sheets && frames.length > 1
-    ? await makeSheets(dir, meta, selection.frames, profile)
+    ? await makeSheets(dir, meta, selection.frames, profile, ext)
     : [];
   const renderMs = Math.round(performance.now() - renderStart);
   log(`rendered ${frames.length} frames and ${sheets.length} contact sheet(s) in ${renderMs}ms`);
@@ -139,7 +145,7 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalyzeResult> {
     sheets,
   };
 
-  const report = buildReport(manifest);
+  const report = buildReport(manifest, { labels: features.drawtext });
   const reportPath = join(dir, 'REPORT.md');
   const manifestPath = join(dir, 'manifest.json');
   await writeFile(reportPath, report);
@@ -165,6 +171,8 @@ export interface ZoomResult {
   files: string[];
   meta: VideoMeta;
   approxTokens: number;
+  /** False when ffmpeg has no drawtext, so frames carry no timestamp text. */
+  labels: boolean;
 }
 
 /** Dense frames over a short window, for drilling into one moment. */
@@ -189,20 +197,22 @@ export async function zoom(options: ZoomOptions): Promise<ZoomResult> {
   await mkdir(dir, { recursive: true });
 
   const size = outputSize(meta, options.width ?? 1456);
+  const ext = await imageExtension();
   await renderZoom({
     meta,
     fromMs,
     toMs,
     fps,
     size,
-    outPattern: join(dir, 'z%03d.webp'),
+    outPattern: join(dir, `z%03d.${ext}`),
     quality: options.quality ?? 74,
     annotate: options.annotate ?? true,
   });
 
-  const files = await matching(dir, 'z', '.webp');
+  const files = await matching(dir, 'z', `.${ext}`);
   const perFrame = visionTokens(size.width, size.height + labelHeight(size));
-  return { dir, files, meta, approxTokens: perFrame * files.length };
+  const labels = (await ffmpegFeatures()).drawtext;
+  return { dir, files, meta, approxTokens: perFrame * files.length, labels };
 }
 
 /* ------------------------------------------------------------- internals */
@@ -212,6 +222,7 @@ async function makeSheets(
   meta: VideoMeta,
   frames: Manifest['frames'] | Awaited<ReturnType<typeof selectFrames>>['frames'],
   profile: Profile,
+  ext: 'webp' | 'png',
 ): Promise<SheetArtifact[]> {
   const cellsDir = join(dir, '.cells');
   await mkdir(cellsDir, { recursive: true });
@@ -250,11 +261,11 @@ async function makeSheets(
     cellPattern: join(cellsDir, '%03d.png'),
     cols,
     rows,
-    outPattern: join(dir, 'sheets', 'sheet-%02d.webp'),
+    outPattern: join(dir, 'sheets', `sheet-%02d.${ext}`),
     quality: profile.quality,
   });
 
-  const files = await matching(join(dir, 'sheets'), 'sheet-', '.webp');
+  const files = await matching(join(dir, 'sheets'), 'sheet-', `.${ext}`);
   const sheets: SheetArtifact[] = [];
   for (let i = 0; i < files.length; i++) {
     const file = files[i]!;
@@ -271,6 +282,14 @@ async function makeSheets(
     });
   }
   return sheets;
+}
+
+/** One line naming what this ffmpeg cannot do and what vidin does instead, or null. */
+function describeMissing(features: FfmpegFeatures): string | null {
+  const notes: string[] = [];
+  if (!features.webp) notes.push('no libwebp encoder, writing PNG');
+  if (!features.drawtext) notes.push('no drawtext filter, frames carry no text labels');
+  return notes.length ? `ffmpeg: ${notes.join('; ')}` : null;
 }
 
 /** Absolute paths of dir entries shaped `<prefix>*<suffix>`, sorted by name. */

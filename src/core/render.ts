@@ -9,7 +9,7 @@
  */
 
 import { unlink, writeFile } from 'node:fs/promises';
-import { ffmpeg, findFont } from './ffmpeg.ts';
+import { ffmpeg, ffmpegFeatures, findFont } from './ffmpeg.ts';
 import type { Rect, SelectedFrame, VideoMeta } from './types.ts';
 
 const CHANGE_COLOR = '0xFF3B30';
@@ -63,12 +63,7 @@ export async function renderFrame(options: RenderFrameOptions): Promise<void> {
         '1',
         '-vf',
         filters.join(','),
-        '-c:v',
-        'libwebp',
-        '-compression_level',
-        '5',
-        '-quality',
-        String(quality),
+        ...(await imageCodec(quality)),
         outFile,
       ],
       `render frame ${frame.index}`,
@@ -102,13 +97,13 @@ export async function renderCell(options: RenderCellOptions): Promise<void> {
   const fontSize = Math.max(13, Math.round(labelHeight * 0.62));
   filters.push(
     `pad=${cell.width}:${cell.height + labelHeight}:0:0:color=${BAR_COLOR}`,
-    await drawTextFile(
+    ...(await drawTextFile(
       `#${frame.index}  ${formatTime(frame.timeMs)}`,
       labelFile,
       Math.round(cell.width * 0.02),
       cell.height + Math.round((labelHeight - fontSize) / 2) - 1,
       fontSize,
-    ),
+    )),
   );
 
   try {
@@ -173,12 +168,7 @@ export async function buildSheets(options: BuildSheetOptions): Promise<void> {
       cellPattern,
       '-vf',
       `tile=${cols}x${rows}:margin=8:padding=8:color=0x0B0B0F`,
-      '-c:v',
-      'libwebp',
-      '-compression_level',
-      '5',
-      '-quality',
-      String(quality),
+      ...(await imageCodec(quality)),
       outPattern,
     ],
     'build contact sheets',
@@ -208,14 +198,14 @@ export async function renderZoom(options: RenderZoomOptions): Promise<void> {
     // The timestamp is expanded per frame, so one ffmpeg pass labels the whole window.
     filters.push(
       `pad=${size.width}:${size.height + barHeight}:0:0:color=${BAR_COLOR}`,
-      await drawTextFile(
+      ...(await drawTextFile(
         `zoom  %{pts:hms:${(fromMs / 1000).toFixed(3)}}`,
         labelFile,
         Math.round(size.width * 0.012),
         size.height + Math.round((barHeight - fontSize) / 2) - 1,
         fontSize,
         'normal',
-      ),
+      )),
     );
   }
 
@@ -232,12 +222,7 @@ export async function renderZoom(options: RenderZoomOptions): Promise<void> {
         '-sn',
         '-vf',
         filters.join(','),
-        '-c:v',
-        'libwebp',
-        '-compression_level',
-        '5',
-        '-quality',
-        String(quality),
+        ...(await imageCodec(quality)),
         outPattern,
       ],
       'render zoom clip',
@@ -313,13 +298,13 @@ async function labelBar(size: OutputSize, text: string, labelFile: string): Prom
   const fontSize = Math.max(12, Math.round(bar * 0.55));
   return [
     `pad=${size.width}:${size.height + bar}:0:0:color=${BAR_COLOR}`,
-    await drawTextFile(
+    ...(await drawTextFile(
       text,
       labelFile,
       Math.round(size.width * 0.012),
       size.height + Math.round((bar - fontSize) / 2) - 1,
       fontSize,
-    ),
+    )),
   ];
 }
 
@@ -359,6 +344,9 @@ let fontResolved = false;
  * sidesteps both: the content is taken verbatim, and `expansion=none` keeps
  * percent signs literal. `normal` is only used where per-frame expansion of
  * `%{pts:...}` is the point.
+ *
+ * Returns no filter when this ffmpeg has no drawtext: the bar it sits on is
+ * still padded, so frames and contact-sheet cells keep their size.
  */
 async function drawTextFile(
   text: string,
@@ -367,14 +355,26 @@ async function drawTextFile(
   y: number,
   fontSize: number,
   expansion: 'none' | 'normal' = 'none',
-): Promise<string> {
+): Promise<string[]> {
+  if (!(await ffmpegFeatures()).drawtext) return [];
   await ensureFont();
   await writeFile(labelFile, text);
   const font = fontPath ? `fontfile='${fontPath}':` : '';
-  return (
+  return [
     `drawtext=${font}textfile='${labelFile}':expansion=${expansion}` +
-    `:x=${x}:y=${y}:fontsize=${fontSize}:fontcolor=${TEXT_COLOR}`
-  );
+      `:x=${x}:y=${y}:fontsize=${fontSize}:fontcolor=${TEXT_COLOR}`,
+  ];
+}
+
+/** File extension for rendered images: WebP when this ffmpeg can encode it, else PNG. */
+export async function imageExtension(): Promise<'webp' | 'png'> {
+  return (await ffmpegFeatures()).webp ? 'webp' : 'png';
+}
+
+/** Encoder arguments matching `imageExtension()`. PNG is lossless, so `quality` only applies to WebP. */
+async function imageCodec(quality: number): Promise<string[]> {
+  if ((await imageExtension()) === 'png') return ['-c:v', 'png'];
+  return ['-c:v', 'libwebp', '-compression_level', '5', '-quality', String(quality)];
 }
 
 /** Resolve the label font once; rendering calls this before drawing. */
