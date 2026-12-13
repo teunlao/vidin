@@ -239,3 +239,57 @@ test('every profile keeps the ends of the timeline', async () => {
     expect(manifest.frames.at(-1)!.reason, `${name} last frame`).toBe('end');
   }
 }, 180_000);
+
+test('an ffmpeg without libwebp and drawtext still produces frames and sheets', async () => {
+  // Homebrew's ffmpeg 9.x is built without libwebp and without libfreetype, so
+  // the first rendered frame used to fail with "Unknown encoder 'libwebp'". The
+  // shim hides both from ffmpeg's own listings and refuses them like that build.
+  const realFfmpeg = Bun.which('ffmpeg');
+  if (!realFfmpeg) throw new Error('ffmpeg is not on PATH');
+  const shim = join(dir, 'ffmpeg-without-webp-and-drawtext');
+  await Bun.write(
+    shim,
+    [
+      '#!/bin/sh',
+      'for arg in "$@"; do',
+      '  case "$arg" in',
+      `    -encoders) "${realFfmpeg}" "$@" | grep -v ' libwebp' ; exit 0 ;;`,
+      `    -filters) "${realFfmpeg}" "$@" | grep -v ' drawtext ' ; exit 0 ;;`,
+      '    libwebp) echo "Unknown encoder \'libwebp\'" >&2 ; exit 8 ;;',
+      '    *drawtext=*) echo "No such filter: \'drawtext\'" >&2 ; exit 8 ;;',
+      '  esac',
+      'done',
+      `exec "${realFfmpeg}" "$@"`,
+      '',
+    ].join('\n'),
+  );
+  await Bun.spawn({ cmd: ['chmod', '+x', shim] }).exited;
+
+  const source = await clip('slim-ffmpeg', 6, [fill('white', 2), fill('0x3050C0', 4)]);
+  const out = join(dir, 'out-slim-ffmpeg');
+  const proc = Bun.spawn({
+    cmd: ['bun', 'run', join(import.meta.dir, '..', 'bin', 'vidin.ts'), source, '-o', out, '--json'],
+    env: { ...process.env, VIDIN_FFMPEG: shim },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  expect(code, stderr).toBe(0);
+
+  const manifest = JSON.parse(stdout) as Manifest;
+  expect(manifest.frames.length).toBeGreaterThan(1);
+  expect(manifest.frames.every((f) => f.file.endsWith('.png'))).toBe(true);
+  expect(manifest.sheets.length).toBeGreaterThan(0);
+  expect(manifest.sheets.every((s) => s.file.endsWith('.png'))).toBe(true);
+  for (const file of [...manifest.frames, ...manifest.sheets].map((f) => f.file)) {
+    const head = new Uint8Array(await Bun.file(join(out, file)).slice(0, 4).arrayBuffer());
+    expect([...head], `${file} must be a real PNG, not a renamed WebP`).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  }
+
+  const report = await Bun.file(join(out, 'REPORT.md')).text();
+  expect(report, 'the report must not describe a label bar that has no text').not.toContain('**Bottom bar**');
+}, 90_000);

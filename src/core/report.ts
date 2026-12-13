@@ -7,7 +7,9 @@
 import { formatTime } from './render.ts';
 import type { Manifest, Rect, SelectedFrame } from './types.ts';
 
-export function buildReport(manifest: Manifest): string {
+/** `labels: false` when ffmpeg could not draw the bottom-bar text (no drawtext filter). */
+export function buildReport(manifest: Manifest, options: { labels?: boolean } = {}): string {
+  const labels = options.labels ?? true;
   const { video, frames, sheets, stats, profile, source } = manifest;
   const lines: string[] = [];
 
@@ -51,7 +53,9 @@ export function buildReport(manifest: Manifest): string {
     lines.push('## What the annotations mean');
     lines.push('');
     lines.push('- **Red dashed box** — the area that changed since the previous frame in this list.');
-    lines.push('- **Bottom bar** — frame number, timestamp in the original video, time since the previous frame, why it was kept.');
+    if (labels) {
+      lines.push('- **Bottom bar** — frame number, timestamp in the original video, time since the previous frame, why it was kept.');
+    }
     lines.push('');
   }
 
