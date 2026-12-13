@@ -201,11 +201,8 @@ export function ffmpegFeatures(): Promise<FfmpegFeatures> {
       run([FFMPEG, '-hide_banner', '-filters']),
     ]);
     // A listing that failed says nothing about the build; assume the full
-    // feature set so the real render reports the real error, and probe again next time.
-    if (encoders.code !== 0 || filters.code !== 0) {
-      featuresProbe = undefined;
-      return { webp: true, drawtext: true };
-    }
+    // feature set so the real render reports the real error.
+    if (encoders.code !== 0 || filters.code !== 0) return { webp: true, drawtext: true };
     return {
       webp: /^\s*\S+\s+libwebp\s/m.test(encoders.stdout),
       drawtext: /^\s*\S+\s+drawtext\s/m.test(filters.stdout),
